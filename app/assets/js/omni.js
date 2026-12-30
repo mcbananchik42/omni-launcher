@@ -76,10 +76,9 @@ const CANVAS_H = 552;
 function fitCanvas() {
   const canvas = $("appCanvas");
   if (!canvas) return;
-  const scale = Math.min(window.innerWidth / CANVAS_W, window.innerHeight / CANVAS_H);
-  const left = (window.innerWidth - CANVAS_W * scale) / 2;
-  const top = (window.innerHeight - CANVAS_H * scale) / 2;
-  canvas.style.transform = `translate(${left}px, ${top}px) scale(${scale})`;
+  const sx = window.innerWidth / CANVAS_W;
+  const sy = window.innerHeight / CANVAS_H;
+  canvas.style.transform = `scale(${sx}, ${sy})`;
 }
 window.addEventListener("resize", fitCanvas);
 fitCanvas();
@@ -112,6 +111,7 @@ function showOverlay({ title, desc, okText, cancelText, onOk, onCancel }) {
   ui.ovTitle.textContent = title || "";
   ui.ovDesc.textContent = desc || "";
   ui.ovOk.textContent = okText || "ОК";
+  ui.ovOk.style.display = "";
   if (cancelText) {
     ui.ovCancel.textContent = cancelText;
     ui.ovCancel.style.display = "inline-block";
@@ -128,6 +128,13 @@ function hideOverlay() {
   overlayHandlers = { ok: null, cancel: null };
 }
 
+/** Оверлей без кнопок — пока идёт скачивание обновления. */
+function showBusyOverlay(title, desc) {
+  showOverlay({ title, desc });
+  ui.ovOk.style.display = "none";
+  ui.ovCancel.style.display = "none";
+}
+
 ui.ovOk.addEventListener("click", () => {
   const h = overlayHandlers.ok;
   hideOverlay();
@@ -142,7 +149,7 @@ document.addEventListener("keydown", (e) => {
   if (ui.overlay.style.display === "flex") {
     if (e.key === "Enter") {
       e.preventDefault();
-      ui.ovOk.click();
+      if (ui.ovOk.style.display !== "none") ui.ovOk.click();
     } else if (e.key === "Escape" && ui.ovCancel.style.display !== "none") {
       e.preventDefault();
       ui.ovCancel.click();
@@ -365,6 +372,7 @@ function fillAbout() {
 // ---------- Папка Minecraft ----------
 
 let pendingUpdate = null;
+let pendingLauncherUpdate = null;
 
 function showUpdateNotice() {
   if (!pendingUpdate) return;
@@ -374,6 +382,41 @@ function showUpdateNotice() {
     title: "Доступно обновление",
     desc: fmtPack(u.to),
     okText: "ОК",
+  });
+}
+
+function showLauncherUpdateNotice() {
+  if (!pendingLauncherUpdate) {
+    showUpdateNotice();
+    return;
+  }
+  const u = pendingLauncherUpdate;
+  pendingLauncherUpdate = null;
+  showOverlay({
+    title: "Доступно обновление лаунчера",
+    desc: `Версия ${u.version}`,
+    okText: "ОБНОВИТЬ",
+    cancelText: "ПОЗЖЕ",
+    onOk: async () => {
+      showBusyOverlay("Обновление лаунчера", "Скачиваю новую версию...");
+      let res;
+      try {
+        res = await ipcRenderer.invoke("omni:install-launcher-update", u);
+      } catch (e) {
+        res = { ok: false, error: String(e && e.message ? e.message : e) };
+      }
+      if (res && res.ok) {
+        ui.ovDesc.textContent = "Перезапускаю лаунчер...";
+      } else {
+        showOverlay({
+          title: "Не удалось обновить лаунчер",
+          desc: (res && res.error) || "неизвестная ошибка",
+          okText: "ОК",
+          onOk: () => showUpdateNotice(),
+        });
+      }
+    },
+    onCancel: () => showUpdateNotice(),
   });
 }
 
@@ -410,7 +453,7 @@ function showDirPrompt() {
       } catch (e) {
         addLog("Не удалось сохранить папку: " + (e && e.message ? e.message : e));
       }
-      showUpdateNotice();
+      showLauncherUpdateNotice();
     },
     onCancel: async () => {
       try {
@@ -418,14 +461,14 @@ function showDirPrompt() {
       } catch (e) {
         addLog("Не удалось сохранить папку: " + (e && e.message ? e.message : e));
       }
-      showUpdateNotice();
+      showLauncherUpdateNotice();
     },
   });
 }
 
 function afterLoginReady() {
   if (!state.gameDirChosen) showDirPrompt();
-  else showUpdateNotice();
+  else showLauncherUpdateNotice();
 }
 
 ui.settingsBtn.addEventListener("click", () => openSettings("game"));
@@ -581,6 +624,19 @@ ipcRenderer.on("omni:status", (_e, s) => {
   }
 });
 
+ipcRenderer.on("omni:launcher-update-progress", (_e, p) => {
+  if (!p || ui.overlay.style.display !== "flex") return;
+  const rec = Number(p.received) || 0;
+  const tot = Number(p.total) || 0;
+  ui.ovTitle.textContent = "Обновление лаунчера";
+  if (tot > 0) {
+    const pct = Math.min(100, Math.round((rec / tot) * 100));
+    ui.ovDesc.textContent = `Скачиваю новую версию... ${pct}% (${(rec / 1048576).toFixed(1)} / ${(tot / 1048576).toFixed(1)} МБ)`;
+  } else {
+    ui.ovDesc.textContent = `Скачано ${(rec / 1048576).toFixed(1)} МБ`;
+  }
+});
+
 ipcRenderer.on("omni:manifest", (_e, manifest) => {
   if (!manifest || !state) return;
   state.packVersion = manifest.packVersion;
@@ -613,6 +669,7 @@ ipcRenderer.on("omni:autostart", () => {
   setMemoryUi(state.maxMemory);
   fillAbout();
   pendingUpdate = state.update || null;
+  pendingLauncherUpdate = state.launcherUpdate || null;
   addLog(`${state.launcherName} ${state.launcherVersion}`);
   if (state.offline) addLog("Нет связи с GitHub — показана последняя известная версия сборки.");
 

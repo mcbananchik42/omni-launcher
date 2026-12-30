@@ -18,10 +18,12 @@ const path = require("path");
 const fs = require("fs");
 const fsp = require("fs/promises");
 const { pathToFileURL } = require("url");
+const { spawn } = require("child_process");
 
 const config = require("./lib/config");
 const { fetchManifest, readJson, writeJson } = require("./lib/manifest");
 const { sync } = require("./lib/sync");
+const { download } = require("./lib/download");
 const mc = require("./lib/mc");
 
 let win = null;
@@ -110,6 +112,54 @@ function withTimeout(promise, ms) {
   });
 }
 
+// ---------- Автообновление лаунчера ----------
+
+function isNewerVersion(remote, local) {
+  const p = (v) =>
+    String(v || "")
+      .replace(/^v/i, "")
+      .split(/[.\-+]/)
+      .map((x) => parseInt(x, 10) || 0);
+  const a = p(remote);
+  const b = p(local);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i] || 0;
+    const y = b[i] || 0;
+    if (x > y) return true;
+    if (x < y) return false;
+  }
+  return false;
+}
+
+/** Проверяет последний релиз лаунчера на GitHub. В обычном (не portable) запуске не используется. */
+async function getLauncherUpdate() {
+  if (process.env.OMNI_FAKE_LAUNCHER_UPDATE === "1") {
+    return { version: "9.9.9", url: "", size: 0, name: "FreakLauncher-9.9.9-portable.exe", sha256: "" };
+  }
+  if (!app.isPackaged || !process.env.PORTABLE_EXECUTABLE_FILE) return null;
+  try {
+    const api = `https://api.github.com/repos/${config.launcherRepo}/releases/latest`;
+    const res = await withTimeout(
+      fetch(api, {
+        redirect: "follow",
+        headers: { Accept: "application/vnd.github+json", "User-Agent": "FreakLauncher" },
+      }),
+      6000,
+    );
+    if (!res.ok) return null;
+    const rel = await res.json();
+    const version = String(rel.tag_name || "").replace(/^v/i, "");
+    if (!version || !isNewerVersion(version, config.launcherVersion)) return null;
+    const asset = (rel.assets || []).find((a) => /\.exe$/i.test(a.name));
+    if (!asset || !asset.browser_download_url) return null;
+    const digest = typeof asset.digest === "string" && asset.digest.startsWith("sha256:") ? asset.digest.slice(7) : "";
+    return { version, url: asset.browser_download_url, size: asset.size || 0, name: asset.name, sha256: digest };
+  } catch (e) {
+    console.error("launcher update check failed:", e && e.message);
+    return null;
+  }
+}
+
 /** Пытается получить свежий манифест, при неудаче — последний сохранённый. */
 async function getManifestCached(root, timeoutMs = 8000) {
   try {
@@ -142,7 +192,10 @@ ipcMain.on("omni:window", (e, action) => {
 ipcMain.handle("omni:state", async () => {
   const s = await loadSettings();
   const root = resolveInstanceRoot(s);
-  const { manifest, offline } = await getManifestCached(root);
+  const [{ manifest, offline }, launcherUpdate] = await Promise.all([
+    getManifestCached(root),
+    getLauncherUpdate(),
+  ]);
   let update = null;
   if (!offline && manifest) {
     const lastApplied = await readJson(lastManifestPath(root), null);
@@ -169,6 +222,7 @@ ipcMain.handle("omni:state", async () => {
     neoForge: manifest ? manifest.neoForge : "21.1.268",
     offline,
     update,
+    launcherUpdate,
     devView: process.env.OMNI_DEV_VIEW || "",
     platform: process.platform,
   };
@@ -195,6 +249,54 @@ ipcMain.handle("omni:set-game-dir", async (_e, payload) => {
   const gameDir = payload && typeof payload.gameDir === "string" ? payload.gameDir.trim() : "";
   const s = await saveSettings({ gameDir, gameDirChosen: true });
   return { gameDir: s.gameDir, gameDirChosen: s.gameDirChosen, instanceDir: resolveInstanceRoot(s) };
+});
+
+/** Скачивает новый exe лаунчера и заменяет им текущий после выхода приложения. */
+ipcMain.handle("omni:install-launcher-update", async (_e, info) => {
+  try {
+    const url = info && typeof info.url === "string" ? info.url : "";
+    const allowed = new RegExp(`^https://github\\.com/${config.launcherRepo}/releases/download/`);
+    if (!allowed.test(url)) return { ok: false, error: "Некорректная ссылка на обновление" };
+    const target = process.env.PORTABLE_EXECUTABLE_FILE;
+    if (!app.isPackaged || !target) return { ok: false, error: "Обновление возможно только в portable-версии" };
+
+    const dir = path.join(userData, "update");
+    await fsp.mkdir(dir, { recursive: true });
+    const safeName = String(info.name || `FreakLauncher-${info.version}-portable.exe`).replace(/[^\w.\-]+/g, "_");
+    const newExe = path.join(dir, safeName);
+    try {
+      await fsp.unlink(newExe);
+    } catch {}
+    await download(url, newExe, {
+      size: info.size || undefined,
+      sha256: info.sha256 || undefined,
+      retries: 4,
+      onBytes: (n, received, total) => send("omni:launcher-update-progress", { received, total }),
+    });
+
+    const q = (s) => "'" + String(s).replace(/'/g, "''") + "'";
+    const pid = process.pid;
+    const script = [
+      "$ErrorActionPreference = 'SilentlyContinue'",
+      `while (Get-Process -Id ${pid} -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 400 }`,
+      "Start-Sleep -Milliseconds 1800",
+      "$ok = $false",
+      `for ($i = 0; $i -lt 40 -and -not $ok; $i++) { Copy-Item -LiteralPath ${q(newExe)} -Destination ${q(target)} -Force -ErrorAction SilentlyContinue; if ($?) { $ok = $true } else { Start-Sleep -Milliseconds 500 } }`,
+      `if ($ok) { Start-Process -FilePath ${q(target)} }`,
+      `Remove-Item -LiteralPath ${q(newExe)} -Force -ErrorAction SilentlyContinue`,
+    ].join("\n");
+    const encoded = Buffer.from(script, "utf16le").toString("base64");
+    const ps = spawn("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", encoded], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    ps.unref();
+    setTimeout(() => app.quit(), 400);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: (e && e.message) || String(e) };
+  }
 });
 
 ipcMain.handle("omni:open", async (_e, target) => {
