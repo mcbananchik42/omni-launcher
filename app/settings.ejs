@@ -7,7 +7,6 @@
             <div id="settingsNavItemsContainer">
                 <div id="settingsNavItemsContent">
                     <button class="settingsNavItem" data-tab="game" selected>Игра</button>
-                    <button class="settingsNavItem" data-tab="mods">Моды</button>
                     <button class="settingsNavItem" data-tab="log">Журнал</button>
                     <div class="settingsNavSpacer"></div>
                     <button class="settingsNavItem" data-tab="about">О лаунчере</button>
@@ -24,7 +23,7 @@
         <div class="settingsTab" data-tab="game">
             <div class="settingsTabHeader">
                 <span class="settingsTabHeaderText">Игра</span>
-                <span class="settingsTabHeaderDesc">Сколько оперативной памяти выделять Minecraft. Применяется при следующем запуске.</span>
+                <span class="settingsTabHeaderDesc">Память для Minecraft и папка, где хранится игра. Настройки применяются при следующем запуске.</span>
             </div>
             <div class="settingsFieldContainer">
                 <div class="settingsFieldLeft">
@@ -41,24 +40,17 @@
                     <span>2 ГБ</span><span>4 ГБ</span><span>6 ГБ</span><span>8 ГБ</span><span>10 ГБ</span><span>12 ГБ</span>
                 </div>
             </div>
-        </div>
-
-        <!-- Моды -->
-        <div class="settingsTab" data-tab="mods" style="display: none;">
-            <div class="settingsTabHeader">
-                <span class="settingsTabHeaderText">Локальные моды</span>
-                <span class="settingsTabHeaderDesc">Моды, которые лежат только у тебя в папке mods и не входят в сборку сервера.</span>
+            <div class="settingsFieldContainer omniDirBlock">
+                <div class="settingsFieldLeft">
+                    <span class="settingsFieldTitle">Папка Minecraft</span>
+                    <span class="settingsFieldDesc">Внутри выбранной папки будет создана папка <b>FreakBanana</b> со сборкой. При смене папки игра скачается туда заново.</span>
+                    <span id="omniGameDirPath" class="omniDirPath">—</span>
+                </div>
             </div>
-            <p class="omniText">
-                Лаунчер их не скачивает, не удаляет и не передаёт другим игрокам — они работают только у тебя.
-                Просто положи <b>.jar</b> в папку <b>mods</b>. Если мод с таким же именем появится в сборке,
-                он станет общим и будет обновляться автоматически.
-            </p>
             <div class="omniRow">
-                <button class="omniBtn" id="omniOpenModsBtn">Открыть папку mods</button>
-                <button class="omniBtn" id="omniRefreshModsBtn">Обновить список</button>
+                <button class="omniBtn" id="omniChooseDirBtn">Выбрать папку</button>
+                <button class="omniBtn" id="omniDefaultDirBtn">По умолчанию</button>
             </div>
-            <div id="omniLocalModsList" class="omniList"></div>
         </div>
 
         <!-- Журнал -->

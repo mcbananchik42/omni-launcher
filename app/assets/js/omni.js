@@ -24,7 +24,6 @@ const ui = {
   packTitle: $("omniPackTitle"),
   packMeta: $("omniPackMeta"),
   packVersion: $("player_count"),
-  localModsValue: $("omniLocalModsValue"),
   launchBtn: $("launch_button"),
   launchLabel: $("server_selection_button"),
   launchContent: $("launch_content"),
@@ -38,7 +37,7 @@ const ui = {
   settingsDone: $("settingsNavDone"),
   memSlider: $("omniMemSlider"),
   memValue: $("omniMemValue"),
-  localModsList: $("omniLocalModsList"),
+  gameDirPath: $("omniGameDirPath"),
   log: $("omniLog"),
   overlay: $("overlayContainer"),
   ovTitle: $("overlayTitle"),
@@ -60,11 +59,30 @@ const logLines = [];
 
 // ---------- Утилиты ----------
 
-function fmtMb(bytes) {
-  if (!bytes) return "0 КБ";
-  if (bytes < 1048576) return Math.max(1, Math.round(bytes / 1024)) + " КБ";
-  return (bytes / 1048576).toFixed(1) + " МБ";
+/** Название сборки для показа игроку: дата и время вместо служебного тега. */
+function fmtPack(v) {
+  if (!v) return "—";
+  let m = /^(\d{2}\.\d{2}\.\d{4})_(\d{2})-(\d{2})$/.exec(v);
+  if (m) return `${m[1]} ${m[2]}:${m[3]}`;
+  m = /^pack-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/.exec(v);
+  if (m) return `${m[3]}.${m[2]}.${m[1]} ${m[4]}:${m[5]}`;
+  return v;
 }
+
+// ---------- Масштаб под размер окна ----------
+
+const CANVAS_W = 980;
+const CANVAS_H = 552;
+function fitCanvas() {
+  const canvas = $("appCanvas");
+  if (!canvas) return;
+  const scale = Math.min(window.innerWidth / CANVAS_W, window.innerHeight / CANVAS_H);
+  const left = (window.innerWidth - CANVAS_W * scale) / 2;
+  const top = (window.innerHeight - CANVAS_H * scale) / 2;
+  canvas.style.transform = `translate(${left}px, ${top}px) scale(${scale})`;
+}
+window.addEventListener("resize", fitCanvas);
+fitCanvas();
 
 function showView(name) {
   for (const key of Object.keys(VIEWS)) {
@@ -202,6 +220,7 @@ ui.loginForm.addEventListener("submit", async (e) => {
     refreshUser();
     showView("landing");
     addLog(`Ник: ${state.nickname}`);
+    afterLoginReady();
   } catch (err) {
     showOverlay({ title: "Не удалось сохранить ник", desc: String(err && err.message ? err.message : err) });
   }
@@ -254,11 +273,16 @@ function refreshUser() {
   refreshAvatar(nick);
 }
 
+function fillDirUi() {
+  if (!state) return;
+  const path = state.instanceDir || (state.gameDir ? state.gameDir : state.defaultInstanceDir);
+  if (ui.gameDirPath) ui.gameDirPath.textContent = path || "—";
+}
+
 function refreshLanding() {
   refreshUser();
   ui.packMeta.textContent = `Minecraft ${state.minecraft} · NeoForge ${state.neoForge}`;
-  ui.packVersion.textContent = state.packVersion || (state.offline ? "не в сети" : "—");
-  ui.localModsValue.textContent = String((state.localMods || []).length);
+  ui.packVersion.textContent = state.packVersion ? fmtPack(state.packVersion) : (state.offline ? "не в сети" : "—");
   ui.launchLabel.textContent = state.serverAddress
     ? state.serverAddress
     : `${state.serverName} · ${state.minecraft} · NeoForge`;
@@ -309,7 +333,6 @@ function switchTab(tab) {
   document.querySelectorAll(".settingsTab").forEach((t) => {
     t.style.display = t.dataset.tab === tab ? "block" : "none";
   });
-  if (tab === "mods") refreshLocalMods();
   if (tab === "log") {
     ui.log.textContent = logLines.join("\n");
     ui.log.scrollTop = ui.log.scrollHeight;
@@ -333,44 +356,76 @@ function fillAbout() {
   $("omniAboutVersion").textContent = state.launcherVersion;
   $("omniAboutMc").textContent = state.minecraft;
   $("omniAboutNeo").textContent = state.neoForge;
-  $("omniAboutPack").textContent = state.packVersion || (state.offline ? "не в сети" : "—");
+  $("omniAboutPack").textContent = state.packVersion ? fmtPack(state.packVersion) : (state.offline ? "не в сети" : "—");
   $("omniAboutDir").textContent = state.instanceDir;
   $("omniAboutManifest").textContent = state.manifestUrl;
+  fillDirUi();
 }
 
-function renderLocalMods(list) {
-  const items = list || [];
-  state.localMods = items;
-  ui.localModsValue.textContent = String(items.length);
-  ui.localModsList.innerHTML = "";
-  if (!items.length) {
-    const d = document.createElement("div");
-    d.className = "omniEmpty";
-    d.textContent = "Локальных модов нет. Положи .jar в папку mods — он появится здесь.";
-    ui.localModsList.appendChild(d);
-    return;
-  }
-  for (const m of items) {
-    const row = document.createElement("div");
-    row.className = "omniListItem";
-    const name = document.createElement("span");
-    name.textContent = m.name;
-    const size = document.createElement("span");
-    size.className = "omniListSize";
-    size.textContent = fmtMb(m.size);
-    row.appendChild(name);
-    row.appendChild(size);
-    ui.localModsList.appendChild(row);
-  }
+// ---------- Папка Minecraft ----------
+
+let pendingUpdate = null;
+
+function showUpdateNotice() {
+  if (!pendingUpdate) return;
+  const u = pendingUpdate;
+  pendingUpdate = null;
+  showOverlay({
+    title: "Доступно обновление",
+    desc: fmtPack(u.to),
+    okText: "ОК",
+  });
 }
 
-async function refreshLocalMods() {
-  try {
-    const list = await ipcRenderer.invoke("omni:list-local-mods");
-    renderLocalMods(list);
-  } catch (e) {
-    renderLocalMods(state.localMods || []);
-  }
+async function applyGameDir(dir) {
+  const saved = await ipcRenderer.invoke("omni:set-game-dir", { gameDir: dir || "" });
+  state.gameDir = saved.gameDir;
+  state.gameDirChosen = true;
+  state.instanceDir = saved.instanceDir;
+  fillAbout();
+  addLog(`Папка Minecraft: ${state.instanceDir}`);
+}
+
+/** Первый запуск: предлагаем выбрать папку для игры или оставить папку по умолчанию. */
+function showDirPrompt() {
+  const cur = state.gameDir ? state.instanceDir : state.defaultInstanceDir;
+  showOverlay({
+    title: "Папка Minecraft",
+    desc: `Где хранить игру?\n${cur}\n\nВнутри будет создана папка FreakBanana.`,
+    okText: "ВЫБРАТЬ ПАПКУ",
+    cancelText: "ПО УМОЛЧАНИЮ",
+    onOk: async () => {
+      let res;
+      try {
+        res = await ipcRenderer.invoke("omni:choose-dir");
+      } catch (e) {
+        res = { ok: false, error: String(e && e.message ? e.message : e) };
+      }
+      if (!res || !res.ok) {
+        showDirPrompt();
+        return;
+      }
+      try {
+        await applyGameDir(res.gameDir);
+      } catch (e) {
+        addLog("Не удалось сохранить папку: " + (e && e.message ? e.message : e));
+      }
+      showUpdateNotice();
+    },
+    onCancel: async () => {
+      try {
+        await applyGameDir("");
+      } catch (e) {
+        addLog("Не удалось сохранить папку: " + (e && e.message ? e.message : e));
+      }
+      showUpdateNotice();
+    },
+  });
+}
+
+function afterLoginReady() {
+  if (!state.gameDirChosen) showDirPrompt();
+  else showUpdateNotice();
 }
 
 ui.settingsBtn.addEventListener("click", () => openSettings("game"));
@@ -401,8 +456,21 @@ ui.memSlider.addEventListener("input", () => {
   }, 300);
 });
 
-$("omniOpenModsBtn").addEventListener("click", () => ipcRenderer.invoke("omni:open", "mods"));
-$("omniRefreshModsBtn").addEventListener("click", refreshLocalMods);
+$("omniChooseDirBtn").addEventListener("click", async () => {
+  try {
+    const res = await ipcRenderer.invoke("omni:choose-dir");
+    if (res && res.ok) await applyGameDir(res.gameDir);
+  } catch (e) {
+    addLog("Не удалось выбрать папку: " + (e && e.message ? e.message : e));
+  }
+});
+$("omniDefaultDirBtn").addEventListener("click", async () => {
+  try {
+    await applyGameDir("");
+  } catch (e) {
+    addLog("Не удалось выбрать папку: " + (e && e.message ? e.message : e));
+  }
+});
 $("omniOpenGameBtn").addEventListener("click", () => ipcRenderer.invoke("omni:open", "game"));
 $("omniOpenLogsBtn").addEventListener("click", () => ipcRenderer.invoke("omni:open", "logs"));
 $("omniClearLogBtn").addEventListener("click", () => {
@@ -513,13 +581,6 @@ ipcRenderer.on("omni:status", (_e, s) => {
   }
 });
 
-ipcRenderer.on("omni:local-mods", (_e, list) => {
-  renderLocalMods(list || []);
-  if (ui.settings.style.display !== "none" && document.querySelector('.settingsTab[data-tab="mods"]').style.display !== "none") {
-    // список уже отрисован
-  }
-});
-
 ipcRenderer.on("omni:manifest", (_e, manifest) => {
   if (!manifest || !state) return;
   state.packVersion = manifest.packVersion;
@@ -550,8 +611,8 @@ ipcRenderer.on("omni:autostart", () => {
   }
   refreshLanding();
   setMemoryUi(state.maxMemory);
-  renderLocalMods(state.localMods || []);
   fillAbout();
+  pendingUpdate = state.update || null;
   addLog(`${state.launcherName} ${state.launcherVersion}`);
   if (state.offline) addLog("Нет связи с GitHub — показана последняя известная версия сборки.");
 
@@ -568,38 +629,15 @@ ipcRenderer.on("omni:autostart", () => {
     setMemoryUi(state.maxMemory);
     fillAbout();
     switchTab("game");
-  } else if (dev === "mods") {
-    if (!state.nickname) state.nickname = "Steve";
-    showView("landing");
-    showView("settings");
-    setMemoryUi(state.maxMemory);
-    fillAbout();
-    switchTab("mods");
   } else if (dev === "landing") {
     if (!state.nickname) state.nickname = "Steve";
     refreshLanding();
     showView("landing");
   } else if (NICK_RE.test((state.nickname || "").trim())) {
     showView("landing");
+    afterLoginReady();
   } else {
     showView("landing");
     openLogin("landing");
-  }
-
-  // Уведомление о том, что сборка обновилась (в обычном режиме, не в dev-просмотрах)
-  if (!dev && state.update) {
-    const u = state.update;
-    const parts = [];
-    if (u.added) parts.push(`новых файлов: ${u.added}`);
-    if (u.changed) parts.push(`обновлено: ${u.changed}`);
-    if (u.removed) parts.push(`удалено: ${u.removed}`);
-    showOverlay({
-      title: "Сборка обновилась",
-      desc:
-        `Доступно обновление сборки: ${u.from} → ${u.to}.\n` +
-        (parts.length ? `Изменения: ${parts.join(", ")}.\n` : "") +
-        `\nОно установится автоматически при нажатии «ИГРАТЬ».`,
-      okText: "ПОНЯТНО",
-    });
   }
 })();

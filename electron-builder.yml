@@ -12,7 +12,7 @@ files:
 
 # Windows Configuration
 win:
-  icon: 'app/assets/images/SealCircle.ico'
+  icon: 'app/assets/images/freak-icon.ico'
   target:
     - target: 'portable'
       arch: 'x64'

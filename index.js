@@ -6,7 +6,7 @@
 // Главный процесс: окно в стиле Helios (безрамочное, с frame.ejs), IPC и
 // сценарий «проверить обновления сборки → синхронизировать моды → запустить игру».
 
-const { app, BrowserWindow, ipcMain, Menu, shell, net } = require("electron");
+const { app, BrowserWindow, ipcMain, Menu, shell, net, dialog } = require("electron");
 
 // Важно: в главном процессе Electron глобальный fetch — это Node/undici, который
 // не умеет системный прокси (а он часто включён, например 127.0.0.1:10808).
@@ -21,7 +21,7 @@ const { pathToFileURL } = require("url");
 
 const config = require("./lib/config");
 const { fetchManifest, readJson, writeJson } = require("./lib/manifest");
-const { sync, listLocalMods } = require("./lib/sync");
+const { sync } = require("./lib/sync");
 const mc = require("./lib/mc");
 
 let win = null;
@@ -51,7 +51,14 @@ const userData = app.getPath("userData");
   }
 }
 const settingsPath = path.join(userData, "settings.json");
-const instanceRoot = process.env.OMNI_INSTANCE_DIR || path.join(userData, "instance");
+const defaultInstanceRoot = path.join(userData, "instance");
+const GAME_FOLDER_NAME = "FreakBanana";
+
+/** Папка игры: либо выбранная игроком (внутри неё — FreakBanana), либо по умолчанию. */
+function resolveInstanceRoot(s) {
+  if (process.env.OMNI_INSTANCE_DIR) return process.env.OMNI_INSTANCE_DIR;
+  return s && s.gameDir ? path.join(s.gameDir, GAME_FOLDER_NAME) : defaultInstanceRoot;
+}
 
 // ---------- Настройки ----------
 
@@ -61,6 +68,9 @@ async function loadSettings() {
     nickname: typeof s.nickname === "string" ? s.nickname : "",
     maxMemory: Number(s.maxMemory) || config.defaultMaxMemory,
     minMemory: Number(s.minMemory) || config.defaultMinMemory,
+    gameDir: typeof s.gameDir === "string" ? s.gameDir : "",
+    gameDirChosen: !!s.gameDirChosen,
+    lastSeenPack: typeof s.lastSeenPack === "string" ? s.lastSeenPack : "",
   };
 }
 
@@ -70,6 +80,9 @@ async function saveSettings(patch) {
     nickname: typeof patch.nickname === "string" ? patch.nickname.trim() : cur.nickname,
     maxMemory: Number(patch.maxMemory) || cur.maxMemory,
     minMemory: Number(patch.minMemory) || cur.minMemory,
+    gameDir: typeof patch.gameDir === "string" ? patch.gameDir.trim() : cur.gameDir,
+    gameDirChosen: typeof patch.gameDirChosen === "boolean" ? patch.gameDirChosen : cur.gameDirChosen,
+    lastSeenPack: typeof patch.lastSeenPack === "string" ? patch.lastSeenPack : cur.lastSeenPack,
   };
   await writeJson(settingsPath, next);
   return next;
@@ -77,7 +90,9 @@ async function saveSettings(patch) {
 
 // ---------- Манифест: кэш последнего известного ----------
 
-const lastManifestPath = path.join(instanceRoot, ".omni", "last-manifest.json");
+function lastManifestPath(root) {
+  return path.join(root, ".omni", "last-manifest.json");
+}
 
 function withTimeout(promise, ms) {
   return new Promise((resolve, reject) => {
@@ -96,39 +111,15 @@ function withTimeout(promise, ms) {
 }
 
 /** Пытается получить свежий манифест, при неудаче — последний сохранённый. */
-async function getManifestCached(timeoutMs = 8000) {
+async function getManifestCached(root, timeoutMs = 8000) {
   try {
     const m = await withTimeout(fetchManifest(config.manifestUrl), timeoutMs);
     return { manifest: m, offline: false };
   } catch (e) {
     console.error("manifest fetch failed:", e && e.message, e && e.cause && e.cause.message);
-    const last = await readJson(lastManifestPath, null);
+    const last = await readJson(lastManifestPath(root), null);
     return { manifest: last, offline: true, error: e.message };
   }
-}
-
-/** Сравнивает прошлый применённый манифест с новым — для уведомления об обновлении. */
-function manifestDiff(prev, cur) {
-  if (!prev || !Array.isArray(prev.files) || !cur) return null;
-  if (prev.packVersion === cur.packVersion) return null;
-  const key = (f) => f.sha256 || f.sha1 || String(f.size);
-  const oldMap = new Map(prev.files.map((f) => [f.path, key(f)]));
-  const newMap = new Map((cur.files || []).map((f) => [f.path, key(f)]));
-  let added = 0;
-  let changed = 0;
-  let removed = 0;
-  for (const [p, k] of newMap) {
-    if (!oldMap.has(p)) added++;
-    else if (oldMap.get(p) !== k) changed++;
-  }
-  for (const p of oldMap.keys()) if (!newMap.has(p)) removed++;
-  if (!added && !changed && !removed) return null;
-  return { from: prev.packVersion, to: cur.packVersion, added, changed, removed };
-}
-
-async function localModsInfo(manifest) {
-  const paths = manifest && Array.isArray(manifest.files) ? manifest.files.map((f) => f.path) : [];
-  return listLocalMods(instanceRoot, paths);
 }
 
 // ---------- События в окно ----------
@@ -150,10 +141,19 @@ ipcMain.on("omni:window", (e, action) => {
 
 ipcMain.handle("omni:state", async () => {
   const s = await loadSettings();
-  const { manifest, offline } = await getManifestCached();
-  const localMods = await localModsInfo(manifest);
-  const lastApplied = await readJson(lastManifestPath, null);
-  const update = offline ? null : manifestDiff(lastApplied, manifest);
+  const root = resolveInstanceRoot(s);
+  const { manifest, offline } = await getManifestCached(root);
+  let update = null;
+  if (!offline && manifest) {
+    const lastApplied = await readJson(lastManifestPath(root), null);
+    const baseline = s.lastSeenPack || (lastApplied && lastApplied.packVersion) || "";
+    if (!s.lastSeenPack && baseline) await saveSettings({ lastSeenPack: baseline });
+    if (baseline && baseline !== manifest.packVersion) {
+      update = { from: baseline, to: manifest.packVersion };
+      // запоминаем показанную версию, чтобы окно не всплывало при каждом запуске
+      await saveSettings({ lastSeenPack: manifest.packVersion });
+    }
+  }
   return {
     ...s,
     launcherName: config.launcherName,
@@ -162,13 +162,13 @@ ipcMain.handle("omni:state", async () => {
     serverName: config.serverName,
     manifestUrl: config.manifestUrl,
     serverAddress: config.serverAddress,
-    instanceDir: instanceRoot,
+    instanceDir: root,
+    defaultInstanceDir: defaultInstanceRoot,
     packVersion: manifest ? manifest.packVersion : null,
     minecraft: manifest ? manifest.minecraft : "1.21.1",
     neoForge: manifest ? manifest.neoForge : "21.1.268",
     offline,
     update,
-    localMods,
     devView: process.env.OMNI_DEV_VIEW || "",
     platform: process.platform,
   };
@@ -179,16 +179,31 @@ ipcMain.handle("omni:save-settings", async (_e, patch) => {
   return next;
 });
 
-ipcMain.handle("omni:list-local-mods", async () => {
-  const { manifest } = await getManifestCached(5000);
-  return localModsInfo(manifest);
+ipcMain.handle("omni:choose-dir", async () => {
+  const s = await loadSettings();
+  const res = await dialog.showOpenDialog(win, {
+    title: "Выберите папку для Minecraft",
+    defaultPath: s.gameDir || app.getPath("documents"),
+    properties: ["openDirectory", "createDirectory"],
+    buttonLabel: "Выбрать эту папку",
+  });
+  if (res.canceled || !res.filePaths || !res.filePaths.length) return { ok: false };
+  return { ok: true, gameDir: res.filePaths[0] };
+});
+
+ipcMain.handle("omni:set-game-dir", async (_e, payload) => {
+  const gameDir = payload && typeof payload.gameDir === "string" ? payload.gameDir.trim() : "";
+  const s = await saveSettings({ gameDir, gameDirChosen: true });
+  return { gameDir: s.gameDir, gameDirChosen: s.gameDirChosen, instanceDir: resolveInstanceRoot(s) };
 });
 
 ipcMain.handle("omni:open", async (_e, target) => {
-  let p = instanceRoot;
-  if (target === "mods") p = path.join(instanceRoot, "mods");
-  else if (target === "logs") p = path.join(instanceRoot, "logs");
-  else if (target === "game") p = instanceRoot;
+  const s = await loadSettings();
+  const root = resolveInstanceRoot(s);
+  let p = root;
+  if (target === "mods") p = path.join(root, "mods");
+  else if (target === "logs") p = path.join(root, "logs");
+  else if (target === "game") p = root;
   await fsp.mkdir(p, { recursive: true });
   const err = await shell.openPath(p);
   return { ok: !err, error: err || undefined };
@@ -267,6 +282,7 @@ ipcMain.handle("omni:play", async () => {
 
   try {
     const settings = await loadSettings();
+    const root = resolveInstanceRoot(settings);
     const nickname = (settings.nickname || "").trim();
     if (!/^[A-Za-z0-9_]{3,16}$/.test(nickname)) {
       throw new Error("Ник: 3–16 символов, только латиница, цифры и _");
@@ -282,24 +298,21 @@ ipcMain.handle("omni:play", async () => {
     send("omni:status", { state: "sync" });
     emit({ phase: "check", checked: 0, total: manifest.files.length });
     const syncRes = await sync({
-      root: instanceRoot,
+      root,
       manifest,
       concurrency: config.downloadConcurrency,
       onProgress: (p) => emit(p),
       signal,
     });
     if (signal.aborted) throw abortErr();
-    const localCount = (syncRes.localMods || []).length;
-    const syncMsg =
-      `Моды: скачано ${syncRes.downloaded}, удалено ${syncRes.deleted}` +
-      (localCount ? `, локальных модов: ${localCount}` : "");
+    await saveSettings({ lastSeenPack: manifest.packVersion });
+    const syncMsg = `Моды: скачано ${syncRes.downloaded}, удалено ${syncRes.deleted}`;
     log(syncMsg);
     emit({ phase: "sync-done", message: syncMsg });
-    send("omni:local-mods", syncRes.localMods || []);
 
     send("omni:status", { state: "prepare" });
     const prep = await mc.prepare({
-      root: instanceRoot,
+      root,
       manifest,
       username: nickname,
       maxMemory: settings.maxMemory,
@@ -312,7 +325,7 @@ ipcMain.handle("omni:play", async () => {
 
     send("omni:status", { state: "launch" });
     emit({ phase: "launch" });
-    const child = await mc.spawnGame({ root: instanceRoot, javaExe: prep.javaExe, args: prep.args, log, signal });
+    const child = await mc.spawnGame({ root, javaExe: prep.javaExe, args: prep.args, log, signal });
     gameChild = child;
     gameRunning = true;
 
@@ -379,11 +392,11 @@ function createMenu() {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 980,
-    height: 552,
+    width: Number(process.env.OMNI_WIDTH) || 980,
+    height: Number(process.env.OMNI_HEIGHT) || 552,
     minWidth: 900,
     minHeight: 500,
-    icon: getPlatformIcon("SealCircle"),
+    icon: getPlatformIcon("freak-icon"),
     show: process.env.OMNI_HIDE !== "1",
     frame: false,
     backgroundColor: "#171614",
