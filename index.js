@@ -18,13 +18,13 @@ const path = require("path");
 const fs = require("fs");
 const fsp = require("fs/promises");
 const { pathToFileURL } = require("url");
-const { spawn } = require("child_process");
 
 const config = require("./lib/config");
 const { fetchManifest, readJson, writeJson } = require("./lib/manifest");
 const { sync } = require("./lib/sync");
 const { download } = require("./lib/download");
 const mc = require("./lib/mc");
+const { wmiCreateProcess } = require("./lib/wmi");
 
 let win = null;
 let gameRunning = false;
@@ -274,25 +274,23 @@ ipcMain.handle("omni:install-launcher-update", async (_e, info) => {
       onBytes: (n, received, total) => send("omni:launcher-update-progress", { received, total }),
     });
 
-    const q = (s) => "'" + String(s).replace(/'/g, "''") + "'";
-    const pid = process.pid;
-    const script = [
-      "$ErrorActionPreference = 'SilentlyContinue'",
-      `while (Get-Process -Id ${pid} -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 400 }`,
-      "Start-Sleep -Milliseconds 1800",
-      "$ok = $false",
-      `for ($i = 0; $i -lt 40 -and -not $ok; $i++) { Copy-Item -LiteralPath ${q(newExe)} -Destination ${q(target)} -Force -ErrorAction SilentlyContinue; if ($?) { $ok = $true } else { Start-Sleep -Milliseconds 500 } }`,
-      `if ($ok) { Start-Process -FilePath ${q(target)} }`,
-      `Remove-Item -LiteralPath ${q(newExe)} -Force -ErrorAction SilentlyContinue`,
-    ].join("\n");
-    const encoded = Buffer.from(script, "utf16le").toString("base64");
-    const ps = spawn("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", encoded], {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    ps.unref();
-    setTimeout(() => app.quit(), 400);
+    // Помощник обновления запускается через WMI (Win32_Process.Create), а не через
+    // child_process.spawn: дочерние процессы Electron попадают в его job-объект и
+    // убиваются при выходе приложения, из-за чего замена exe раньше не происходила.
+    // Подробный ход обновления пишется в update\update.log.
+    const scriptPath = path.join(dir, "install-update.ps1");
+    const scriptSrc = await fsp.readFile(path.join(__dirname, "lib", "update-helper.ps1"), "utf8");
+    await fsp.writeFile(scriptPath, scriptSrc, "utf8");
+    const logPath = path.join(dir, "update.log");
+    try {
+      const st = await fsp.stat(logPath);
+      if (st.size > 200 * 1024) await fsp.rename(logPath, logPath + ".old");
+    } catch {}
+    const cmd =
+      `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden ` +
+      `-File "${scriptPath}" -OldPid ${process.pid} -NewExe "${newExe}" -Target "${target}" -Log "${logPath}"`;
+    wmiCreateProcess(cmd, dir);
+    setTimeout(() => app.quit(), 600);
     return { ok: true };
   } catch (e) {
     return { ok: false, error: (e && e.message) || String(e) };
@@ -363,7 +361,8 @@ ipcMain.handle("omni:cancel", async () => {
   if (gameChild) {
     try {
       gameChild.__omniCancelled = true;
-      gameChild.kill();
+      if (typeof gameChild.stop === "function") gameChild.stop();
+      else gameChild.kill();
     } catch {}
   }
   return { ok: true };
