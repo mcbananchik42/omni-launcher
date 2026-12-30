@@ -1,0 +1,518 @@
+"use strict";
+
+// Рендерер Omni Launcher (оформление Helios, логика наша).
+// nodeIntegration включён (как в Helios), поэтому require('electron') доступен напрямую.
+
+const { ipcRenderer } = require("electron");
+
+const $ = (id) => document.getElementById(id);
+
+const ui = {
+  loading: $("loadingContainer"),
+  loadText: $("omniLoadText"),
+  login: $("loginContainer"),
+  loginForm: $("loginForm"),
+  loginNick: $("loginUsername"),
+  loginBtn: $("loginButton"),
+  loginError: $("loginNickError"),
+  landing: $("landingContainer"),
+  userText: $("user_text"),
+  avatarLetter: $("omniAvatarLetter"),
+  avatarOverlay: $("avatarOverlay"),
+  settingsBtn: $("settingsMediaButton"),
+  packTitle: $("omniPackTitle"),
+  packMeta: $("omniPackMeta"),
+  packVersion: $("player_count"),
+  localModsValue: $("omniLocalModsValue"),
+  launchBtn: $("launch_button"),
+  launchLabel: $("server_selection_button"),
+  launchContent: $("launch_content"),
+  launchDetails: $("launch_details"),
+  progressLabel: $("launch_progress_label"),
+  progressBar: $("launch_progress"),
+  progressText: $("launch_details_text"),
+  settings: $("settingsContainer"),
+  settingsDone: $("settingsNavDone"),
+  memSlider: $("omniMemSlider"),
+  memValue: $("omniMemValue"),
+  localModsList: $("omniLocalModsList"),
+  log: $("omniLog"),
+  overlay: $("overlayContainer"),
+  ovTitle: $("overlayTitle"),
+  ovDesc: $("overlayDesc"),
+  ovOk: $("overlayAcknowledge"),
+  ovCancel: $("overlayDismiss"),
+};
+
+const NICK_RE = /^[A-Za-z0-9_]{3,16}$/;
+const VIEWS = { login: ui.login, landing: ui.landing, settings: ui.settings, loading: ui.loading };
+
+let state = null;
+let busy = false; // идёт синхронизация/подготовка/запуск
+let running = false; // игра запущена
+let lastPct = 0;
+let saveTimer = null;
+let overlayHandlers = { ok: null, cancel: null };
+const logLines = [];
+
+// ---------- Утилиты ----------
+
+function fmtMb(bytes) {
+  if (!bytes) return "0 КБ";
+  if (bytes < 1048576) return Math.max(1, Math.round(bytes / 1024)) + " КБ";
+  return (bytes / 1048576).toFixed(1) + " МБ";
+}
+
+function showView(name) {
+  for (const key of Object.keys(VIEWS)) {
+    VIEWS[key].style.display = key === name ? (key === "login" || key === "settings" ? "flex" : "block") : "none";
+  }
+}
+
+function addLog(line) {
+  if (line == null) return;
+  const text = String(line);
+  for (const part of text.split(/\r?\n/)) {
+    if (!part.trim()) continue;
+    logLines.push(part);
+  }
+  if (logLines.length > 1000) logLines.splice(0, logLines.length - 1000);
+  if (ui.log) {
+    ui.log.textContent = logLines.join("\n");
+    ui.log.scrollTop = ui.log.scrollHeight;
+  }
+  // дублируем в консоль devtools — удобно для отладки
+  console.log("[omni]", text.replace(/\s+$/, ""));
+}
+
+// ---------- Оверлей (в стиле Helios) ----------
+
+function showOverlay({ title, desc, okText, cancelText, onOk, onCancel }) {
+  ui.ovTitle.textContent = title || "";
+  ui.ovDesc.textContent = desc || "";
+  ui.ovOk.textContent = okText || "ОК";
+  if (cancelText) {
+    ui.ovCancel.textContent = cancelText;
+    ui.ovCancel.style.display = "inline-block";
+  } else {
+    ui.ovCancel.style.display = "none";
+  }
+  overlayHandlers = { ok: onOk || hideOverlay, cancel: onCancel || hideOverlay };
+  ui.overlay.style.display = "flex";
+  ui.ovOk.focus();
+}
+
+function hideOverlay() {
+  ui.overlay.style.display = "none";
+  overlayHandlers = { ok: null, cancel: null };
+}
+
+ui.ovOk.addEventListener("click", () => {
+  const h = overlayHandlers.ok;
+  hideOverlay();
+  if (h) h();
+});
+ui.ovCancel.addEventListener("click", () => {
+  const h = overlayHandlers.cancel;
+  hideOverlay();
+  if (h) h();
+});
+document.addEventListener("keydown", (e) => {
+  if (ui.overlay.style.display === "flex") {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      ui.ovOk.click();
+    } else if (e.key === "Escape" && ui.ovCancel.style.display !== "none") {
+      e.preventDefault();
+      ui.ovCancel.click();
+    }
+    return;
+  }
+  if ((e.key === "I" || e.key === "i") && e.ctrlKey && e.shiftKey) {
+    ipcRenderer.send("omni:window", "devtools");
+  }
+});
+
+// ---------- Окно (кнопки рамки Helios) ----------
+
+document.querySelectorAll(".fCb").forEach((b) => b.addEventListener("click", () => ipcRenderer.send("omni:window", "close")));
+document.querySelectorAll(".fRb").forEach((b) =>
+  b.addEventListener("click", () => {
+    ipcRenderer.send("omni:window", "maximize");
+    if (document.activeElement) document.activeElement.blur();
+  }),
+);
+document.querySelectorAll(".fMb").forEach((b) =>
+  b.addEventListener("click", () => {
+    ipcRenderer.send("omni:window", "minimize");
+    if (document.activeElement) document.activeElement.blur();
+  }),
+);
+
+// ---------- Экран ника ----------
+
+let loginFrom = "landing";
+
+function setLoginError(show) {
+  ui.loginError.style.opacity = show ? "1" : "0";
+}
+
+function openLogin(from) {
+  loginFrom = from || "landing";
+  if (busy || running) return;
+  if (state && state.nickname) ui.loginNick.value = state.nickname;
+  ui.loginBtn.disabled = !NICK_RE.test(ui.loginNick.value.trim());
+  setLoginError(false);
+  showView("login");
+  setTimeout(() => {
+    ui.loginNick.focus();
+    ui.loginNick.select();
+  }, 50);
+}
+
+ui.loginNick.addEventListener("input", () => {
+  const v = ui.loginNick.value.trim();
+  ui.loginBtn.disabled = !NICK_RE.test(v);
+  if (NICK_RE.test(v)) setLoginError(false);
+});
+ui.loginNick.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    ui.loginForm.requestSubmit ? ui.loginForm.requestSubmit() : ui.loginBtn.click();
+  }
+});
+
+ui.loginForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const nick = ui.loginNick.value.trim();
+  if (!NICK_RE.test(nick)) {
+    setLoginError(true);
+    ui.loginForm.classList.remove("shake");
+    void ui.loginForm.offsetWidth;
+    ui.loginForm.classList.add("shake");
+    return;
+  }
+  setLoginError(false);
+  try {
+    const saved = await ipcRenderer.invoke("omni:save-settings", { nickname: nick });
+    state.nickname = saved.nickname;
+    refreshUser();
+    showView("landing");
+    log(`Ник: ${state.nickname}`);
+  } catch (err) {
+    showOverlay({ title: "Не удалось сохранить ник", desc: String(err && err.message ? err.message : err) });
+  }
+});
+
+ui.avatarOverlay.addEventListener("click", () => openLogin("landing"));
+
+// ---------- Лендинг ----------
+
+function refreshUser() {
+  const nick = (state && state.nickname) || "";
+  ui.userText.textContent = nick || "Игрок";
+  ui.avatarLetter.textContent = nick ? nick.charAt(0) : "?";
+  ui.userText.style.minWidth = "";
+}
+
+function refreshLanding() {
+  refreshUser();
+  ui.packMeta.textContent = `Minecraft ${state.minecraft} · NeoForge ${state.neoForge}`;
+  ui.packVersion.textContent = state.packVersion || (state.offline ? "не в сети" : "—");
+  ui.localModsValue.textContent = String((state.localMods || []).length);
+  ui.launchLabel.textContent = state.serverAddress
+    ? state.serverAddress
+    : `${state.serverName} · ${state.minecraft} · NeoForge`;
+}
+
+function setLaunching(on) {
+  if (on) {
+    ui.launchContent.style.display = "none";
+    ui.launchDetails.style.display = "block";
+  } else {
+    ui.launchContent.style.display = "inline-flex";
+    ui.launchDetails.style.display = "none";
+  }
+}
+
+function setProgress(pct, text) {
+  if (pct != null && isFinite(pct)) {
+    lastPct = Math.max(0, Math.min(100, pct));
+    ui.progressBar.value = lastPct;
+    ui.progressLabel.textContent = Math.round(lastPct) + "%";
+  } else {
+    ui.progressLabel.textContent = lastPct > 0 ? Math.round(lastPct) + "%" : "...";
+  }
+  if (text != null) ui.progressText.textContent = text;
+}
+
+// ---------- Настройки ----------
+
+function memText(mb) {
+  const gb = mb / 1024;
+  return (Number.isInteger(gb) ? String(gb) : gb.toFixed(1)) + " ГБ";
+}
+
+function setMemoryUi(mb) {
+  const v = Math.min(12288, Math.max(2048, Number(mb) || 4096));
+  ui.memSlider.value = String(v);
+  ui.memValue.textContent = memText(v);
+}
+
+function switchTab(tab) {
+  document.querySelectorAll(".settingsNavItem").forEach((b) => {
+    if (b.dataset.tab === tab) b.setAttribute("selected", "");
+    else b.removeAttribute("selected");
+  });
+  document.querySelectorAll(".settingsTab").forEach((t) => {
+    t.style.display = t.dataset.tab === tab ? "block" : "none";
+  });
+  if (tab === "mods") refreshLocalMods();
+  if (tab === "log") {
+    ui.log.textContent = logLines.join("\n");
+    ui.log.scrollTop = ui.log.scrollHeight;
+  }
+}
+
+function openSettings(tab) {
+  if (busy || running) return;
+  if (state) setMemoryUi(state.maxMemory);
+  fillAbout();
+  switchTab(tab || "game");
+  showView("settings");
+}
+
+function closeSettings() {
+  showView("landing");
+}
+
+function fillAbout() {
+  if (!state) return;
+  $("omniAboutVersion").textContent = state.launcherVersion;
+  $("omniAboutMc").textContent = state.minecraft;
+  $("omniAboutNeo").textContent = state.neoForge;
+  $("omniAboutPack").textContent = state.packVersion || (state.offline ? "не в сети" : "—");
+  $("omniAboutDir").textContent = state.instanceDir;
+  $("omniAboutManifest").textContent = state.manifestUrl;
+}
+
+function renderLocalMods(list) {
+  const items = list || [];
+  state.localMods = items;
+  ui.localModsValue.textContent = String(items.length);
+  ui.localModsList.innerHTML = "";
+  if (!items.length) {
+    const d = document.createElement("div");
+    d.className = "omniEmpty";
+    d.textContent = "Локальных модов нет. Положи .jar в папку mods — он появится здесь.";
+    ui.localModsList.appendChild(d);
+    return;
+  }
+  for (const m of items) {
+    const row = document.createElement("div");
+    row.className = "omniListItem";
+    const name = document.createElement("span");
+    name.textContent = m.name;
+    const size = document.createElement("span");
+    size.className = "omniListSize";
+    size.textContent = fmtMb(m.size);
+    row.appendChild(name);
+    row.appendChild(size);
+    ui.localModsList.appendChild(row);
+  }
+}
+
+async function refreshLocalMods() {
+  try {
+    const list = await ipcRenderer.invoke("omni:list-local-mods");
+    renderLocalMods(list);
+  } catch (e) {
+    renderLocalMods(state.localMods || []);
+  }
+}
+
+ui.settingsBtn.addEventListener("click", () => openSettings("game"));
+ui.settingsDone.addEventListener("click", async () => {
+  clearTimeout(saveTimer);
+  try {
+    const saved = await ipcRenderer.invoke("omni:save-settings", { maxMemory: Number(ui.memSlider.value) });
+    state.maxMemory = saved.maxMemory;
+  } catch {}
+  closeSettings();
+});
+
+document.querySelectorAll(".settingsNavItem").forEach((b) =>
+  b.addEventListener("click", () => {
+    if (b.dataset.tab) switchTab(b.dataset.tab);
+  }),
+);
+
+ui.memSlider.addEventListener("input", () => {
+  const mb = Number(ui.memSlider.value);
+  ui.memValue.textContent = memText(mb);
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    try {
+      const saved = await ipcRenderer.invoke("omni:save-settings", { maxMemory: mb });
+      if (state) state.maxMemory = saved.maxMemory;
+    } catch {}
+  }, 300);
+});
+
+$("omniOpenModsBtn").addEventListener("click", () => ipcRenderer.invoke("omni:open", "mods"));
+$("omniRefreshModsBtn").addEventListener("click", refreshLocalMods);
+$("omniOpenGameBtn").addEventListener("click", () => ipcRenderer.invoke("omni:open", "game"));
+$("omniOpenLogsBtn").addEventListener("click", () => ipcRenderer.invoke("omni:open", "logs"));
+$("omniClearLogBtn").addEventListener("click", () => {
+  logLines.length = 0;
+  ui.log.textContent = "";
+});
+
+// ---------- Запуск игры ----------
+
+async function play() {
+  if (busy || running) return;
+  const nick = (state.nickname || "").trim();
+  if (!NICK_RE.test(nick)) {
+    openLogin("landing");
+    return;
+  }
+
+  busy = true;
+  lastPct = 0;
+  setLaunching(true);
+  setProgress(0, "Проверяю обновления сборки...");
+  addLog("—".repeat(30));
+  addLog(`Запуск: ${nick}`);
+
+  let res;
+  try {
+    res = await ipcRenderer.invoke("omni:play");
+  } catch (e) {
+    res = { ok: false, error: String(e && e.message ? e.message : e) };
+  }
+  if (!res || !res.ok) {
+    busy = false;
+    running = false;
+    setLaunching(false);
+    addLog("Не удалось запустить: " + ((res && res.error) || "неизвестная ошибка"));
+  }
+}
+
+ui.launchBtn.addEventListener("click", play);
+
+// ---------- События из главного процесса ----------
+
+ipcRenderer.on("omni:progress", (_e, p) => {
+  if (!p) return;
+  if (p.pct != null) setProgress(p.pct, p.text);
+  else {
+    ui.progressLabel.textContent = "...";
+    if (p.text) ui.progressText.textContent = p.text;
+  }
+});
+
+ipcRenderer.on("omni:log", (_e, line) => addLog(line));
+
+ipcRenderer.on("omni:status", (_e, s) => {
+  if (!s) return;
+  if (s.state === "running") {
+    busy = true;
+    running = true;
+    setLaunching(true);
+    setProgress(100, "Игра запущена");
+  } else if (s.state === "stopped") {
+    busy = false;
+    running = false;
+    setLaunching(false);
+    if (s.code != null && s.code !== 0) {
+      showOverlay({
+        title: "Игра закрылась с ошибкой",
+        desc: `Код выхода: ${s.code}. Подробности — в журнале (Настройки → Журнал).`,
+      });
+    }
+  } else if (s.state === "error") {
+    busy = false;
+    running = false;
+    setLaunching(false);
+    const msg = s.message || "Неизвестная ошибка";
+    showOverlay({
+      title: "Не удалось запустить игру",
+      desc: `${msg}\n\nПодробности — в журнале (Настройки → Журнал).`,
+    });
+  }
+});
+
+ipcRenderer.on("omni:local-mods", (_e, list) => {
+  renderLocalMods(list || []);
+  if (ui.settings.style.display !== "none" && document.querySelector('.settingsTab[data-tab="mods"]').style.display !== "none") {
+    // список уже отрисован
+  }
+});
+
+ipcRenderer.on("omni:manifest", (_e, manifest) => {
+  if (!manifest || !state) return;
+  state.packVersion = manifest.packVersion;
+  state.minecraft = manifest.minecraft;
+  state.neoForge = manifest.neoForge;
+  refreshLanding();
+  fillAbout();
+});
+
+ipcRenderer.on("omni:autostart", () => {
+  // dev-режим для end-to-end теста
+  if (state && NICK_RE.test(state.nickname || "")) {
+    showView("landing");
+    play();
+  }
+});
+
+// ---------- Старт ----------
+
+(async function init() {
+  // Пока грузится состояние — показываем спиннер Helios.
+  showView("loading");
+  try {
+    state = await ipcRenderer.invoke("omni:state");
+  } catch (e) {
+    ui.loadText.textContent = "Ошибка запуска: " + (e && e.message ? e.message : e);
+    return;
+  }
+  refreshLanding();
+  setMemoryUi(state.maxMemory);
+  renderLocalMods(state.localMods || []);
+  fillAbout();
+  addLog(`${state.launcherName} ${state.launcherVersion}`);
+  if (state.offline) addLog("Нет связи с GitHub — показана последняя известная версия сборки.");
+
+  // Dev-режим: принудительно показать нужный экран (для скриншотов/тестов)
+  const dev = state.devView;
+  if (dev === "login") {
+    if (!state.nickname) state.nickname = "";
+    showView("landing");
+    openLogin("landing");
+  } else if (dev === "settings") {
+    if (!state.nickname) state.nickname = "Steve";
+    showView("landing");
+    showView("settings");
+    setMemoryUi(state.maxMemory);
+    fillAbout();
+    switchTab("game");
+  } else if (dev === "mods") {
+    if (!state.nickname) state.nickname = "Steve";
+    showView("landing");
+    showView("settings");
+    setMemoryUi(state.maxMemory);
+    fillAbout();
+    switchTab("mods");
+  } else if (dev === "landing") {
+    if (!state.nickname) state.nickname = "Steve";
+    refreshLanding();
+    showView("landing");
+  } else if (NICK_RE.test((state.nickname || "").trim())) {
+    showView("landing");
+  } else {
+    showView("landing");
+    openLogin("landing");
+  }
+})();

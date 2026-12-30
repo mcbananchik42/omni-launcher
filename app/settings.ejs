@@ -1,0 +1,94 @@
+<div id="settingsContainer" style="display: none;">
+    <div id="settingsContainerLeft">
+        <div id="settingsNavContainer">
+            <div id="settingsNavHeader">
+                <span id="settingsNavHeaderText">Настройки</span>
+            </div>
+            <div id="settingsNavItemsContainer">
+                <div id="settingsNavItemsContent">
+                    <button class="settingsNavItem" data-tab="game" selected>Игра</button>
+                    <button class="settingsNavItem" data-tab="mods">Моды</button>
+                    <button class="settingsNavItem" data-tab="log">Журнал</button>
+                    <div class="settingsNavSpacer"></div>
+                    <button class="settingsNavItem" data-tab="about">О лаунчере</button>
+                    <div id="settingsNavContentBottom">
+                        <div class="settingsNavDivider"></div>
+                        <button id="settingsNavDone">Готово</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div id="settingsContainerRight">
+        <!-- Игра -->
+        <div class="settingsTab" data-tab="game">
+            <div class="settingsTabHeader">
+                <span class="settingsTabHeaderText">Игра</span>
+                <span class="settingsTabHeaderDesc">Сколько оперативной памяти выделять Minecraft. Применяется при следующем запуске.</span>
+            </div>
+            <div class="settingsFieldContainer">
+                <div class="settingsFieldLeft">
+                    <span class="settingsFieldTitle">Оперативная память</span>
+                    <span class="settingsFieldDesc">Рекомендуем 4–6 ГБ. Больше — если играешь с шейдерами или тяжёлыми модами.</span>
+                </div>
+                <div class="settingsFieldRight">
+                    <span id="omniMemValue">4 ГБ</span>
+                </div>
+            </div>
+            <div class="omniSliderWrap">
+                <input type="range" id="omniMemSlider" min="2048" max="12288" step="512" value="4096"/>
+                <div class="omniSliderScale">
+                    <span>2 ГБ</span><span>4 ГБ</span><span>6 ГБ</span><span>8 ГБ</span><span>10 ГБ</span><span>12 ГБ</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Моды -->
+        <div class="settingsTab" data-tab="mods" style="display: none;">
+            <div class="settingsTabHeader">
+                <span class="settingsTabHeaderText">Локальные моды</span>
+                <span class="settingsTabHeaderDesc">Моды, которые лежат только у тебя в папке mods и не входят в сборку сервера.</span>
+            </div>
+            <p class="omniText">
+                Лаунчер их не скачивает, не удаляет и не передаёт другим игрокам — они работают только у тебя.
+                Просто положи <b>.jar</b> в папку <b>mods</b>. Если мод с таким же именем появится в сборке,
+                он станет общим и будет обновляться автоматически.
+            </p>
+            <div class="omniRow">
+                <button class="omniBtn" id="omniOpenModsBtn">Открыть папку mods</button>
+                <button class="omniBtn" id="omniRefreshModsBtn">Обновить список</button>
+            </div>
+            <div id="omniLocalModsList" class="omniList"></div>
+        </div>
+
+        <!-- Журнал -->
+        <div class="settingsTab" data-tab="log" style="display: none;">
+            <div class="settingsTabHeader">
+                <span class="settingsTabHeaderText">Журнал</span>
+                <span class="settingsTabHeaderDesc">Подробности синхронизации и запуска игры.</span>
+            </div>
+            <div class="omniRow">
+                <button class="omniBtn" id="omniClearLogBtn">Очистить</button>
+            </div>
+            <pre id="omniLog"></pre>
+        </div>
+
+        <!-- О лаунчере -->
+        <div class="settingsTab" data-tab="about" style="display: none;">
+            <div class="settingsTabHeader">
+                <span class="settingsTabHeaderText">О лаунчере</span>
+                <span class="settingsTabHeaderDesc">Omni Launcher — лаунчер сборки сервера FreakBanana.</span>
+            </div>
+            <div class="omniInfoRow"><span class="omniInfoKey">Версия лаунчера</span><span class="omniInfoVal" id="omniAboutVersion">—</span></div>
+            <div class="omniInfoRow"><span class="omniInfoKey">Minecraft</span><span class="omniInfoVal" id="omniAboutMc">1.21.1</span></div>
+            <div class="omniInfoRow"><span class="omniInfoKey">NeoForge</span><span class="omniInfoVal" id="omniAboutNeo">21.1.268</span></div>
+            <div class="omniInfoRow"><span class="omniInfoKey">Сборка</span><span class="omniInfoVal" id="omniAboutPack">—</span></div>
+            <div class="omniInfoRow"><span class="omniInfoKey">Папка игры</span><span class="omniInfoVal omniBreak" id="omniAboutDir">—</span></div>
+            <div class="omniInfoRow"><span class="omniInfoKey">Манифест</span><span class="omniInfoVal omniBreak" id="omniAboutManifest">—</span></div>
+            <div class="omniRow">
+                <button class="omniBtn" id="omniOpenGameBtn">Открыть папку игры</button>
+                <button class="omniBtn" id="omniOpenLogsBtn">Открыть логи</button>
+            </div>
+        </div>
+    </div>
+</div>

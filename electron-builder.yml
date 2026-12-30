@@ -1,0 +1,24 @@
+appId: 'com.mcbananchik42.omni-launcher'
+productName: 'Omni Launcher'
+artifactName: 'OmniLauncher-${version}-portable.${ext}'
+
+copyright: 'Omni Launcher. UI based on Helios Launcher (c) Daniel Scalzi, MIT.'
+
+asar: true
+compression: normal
+
+files:
+  - '!{dist,.gitignore,.vscode,README.md,LICENSE.txt}'
+
+# Windows Configuration
+win:
+  icon: 'app/assets/images/SealCircle.ico'
+  target:
+    - target: 'portable'
+      arch: 'x64'
+
+portable:
+  artifactName: 'OmniLauncher-${version}-portable.${ext}'
+
+directories:
+  output: 'dist'

@@ -1,0 +1,31 @@
+<div id="loginContainer" style="display: none;">
+    <div id="loginContent">
+        <form id="loginForm" autocomplete="off">
+            <img id="loginImageSeal" src="assets/images/SealCircle.png"/>
+            <span id="loginSubheader">ВВЕДИ СВОЙ НИК</span>
+            <div class="loginFieldContainer">
+                <svg id="profileSVG" class="loginSVG" viewBox="40 37 65.36 61.43">
+                    <g>
+                        <path d="M86.77,58.12A13.79,13.79,0,1,0,73,71.91,13.79,13.79,0,0,0,86.77,58.12M97,103.67a3.41,3.41,0,0,0,3.39-3.84,27.57,27.57,0,0,0-54.61,0,3.41,3.41,0,0,0,3.39,3.84Z"/>
+                    </g>
+                </svg>
+                <span class="loginErrorSpan" id="loginNickError">3–16 символов: латиница, цифры и _</span>
+                <input id="loginUsername" class="loginField" type="text" maxlength="16" placeholder="Ник в игре" autocomplete="off" spellcheck="false"/>
+            </div>
+            <button id="loginButton" type="submit" disabled>
+                <div id="loginButtonContent">
+                    ПРОДОЛЖИТЬ
+                    <svg id="loginSVG" viewBox="0 0 24.87 13.97">
+                        <defs>
+                            <style>.arrowLine{fill:none;stroke:#FFF;stroke-width:2px;transition: 0.25s ease;}</style>
+                        </defs>
+                        <polyline class="arrowLine" points="0.71 13.26 12.56 1.41 24.16 13.02"/>
+                    </svg>
+                </div>
+            </button>
+            <div id="loginDisclaimer">
+                <p class="loginDisclaimerText">Это офлайн-вход: пароль не нужен, ник сохраняется только на этом компьютере.</p>
+            </div>
+        </form>
+    </div>
+</div>
