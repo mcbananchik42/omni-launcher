@@ -333,7 +333,10 @@ function overallPercent(p) {
     case "sync-done":
       return { pct: 35, text: p.message || "Моды синхронизированы" };
     case "java":
-      return { pct: 35, text: p.message || "Проверяю Java..." };
+      return {
+        pct: p.totalBytes ? 35 + 1 * (p.bytes / p.totalBytes) : 35,
+        text: p.message || "Проверяю Java...",
+      };
     case "install":
       return { pct: null, text: p.message || "Устанавливаю NeoForge..." };
     case "libs":
@@ -422,6 +425,7 @@ ipcMain.handle("omni:play", async () => {
       log,
       progress: (p) => emit(p),
       signal,
+      javaRoot: path.join(userData, "java"),
     });
     if (signal.aborted) throw abortErr();
 
