@@ -1,6 +1,6 @@
 "use strict";
 
-// Рендерер Omni Launcher (оформление Helios, логика наша).
+// Рендерер FreakLauncher (оформление Helios, логика наша).
 // nodeIntegration включён (как в Helios), поэтому require('electron') доступен напрямую.
 
 const { ipcRenderer } = require("electron");
@@ -18,6 +18,7 @@ const ui = {
   landing: $("landingContainer"),
   userText: $("user_text"),
   avatarLetter: $("omniAvatarLetter"),
+  avatarImg: $("omniAvatarImg"),
   avatarOverlay: $("avatarOverlay"),
   settingsBtn: $("settingsMediaButton"),
   packTitle: $("omniPackTitle"),
@@ -198,7 +199,7 @@ ui.loginForm.addEventListener("submit", async (e) => {
     state.nickname = saved.nickname;
     refreshUser();
     showView("landing");
-    log(`Ник: ${state.nickname}`);
+    addLog(`Ник: ${state.nickname}`);
   } catch (err) {
     showOverlay({ title: "Не удалось сохранить ник", desc: String(err && err.message ? err.message : err) });
   }
@@ -208,11 +209,47 @@ ui.avatarOverlay.addEventListener("click", () => openLogin("landing"));
 
 // ---------- Лендинг ----------
 
+const AVATAR_URLS = (nick) => [
+  `https://mc-heads.net/avatar/${encodeURIComponent(nick)}/64`,
+  `https://minotar.net/helm/${encodeURIComponent(nick)}/64.png`,
+];
+
+let avatarNick = "";
+
+// Аватарка — лицо скина Minecraft по нику. Если сервис недоступен
+// (или ника нет в базе) — остаётся буква-заглушка.
+function refreshAvatar(nick) {
+  if (!ui.avatarImg || !ui.avatarLetter) return;
+  if (nick === avatarNick) return;
+  avatarNick = nick;
+  ui.avatarImg.style.display = "none";
+  ui.avatarImg.removeAttribute("src");
+  ui.avatarLetter.style.display = "flex";
+  if (!NICK_RE.test(nick)) return;
+  const urls = AVATAR_URLS(nick);
+  const tryLoad = (i) => {
+    if (avatarNick !== nick || i >= urls.length) return;
+    const probe = new Image();
+    probe.onload = () => {
+      if (avatarNick !== nick) return;
+      ui.avatarImg.src = urls[i];
+      ui.avatarImg.style.display = "block";
+      ui.avatarLetter.style.display = "none";
+    };
+    probe.onerror = () => {
+      if (avatarNick === nick) tryLoad(i + 1);
+    };
+    probe.src = urls[i];
+  };
+  tryLoad(0);
+}
+
 function refreshUser() {
   const nick = (state && state.nickname) || "";
   ui.userText.textContent = nick || "Игрок";
   ui.avatarLetter.textContent = nick ? nick.charAt(0) : "?";
   ui.userText.style.minWidth = "";
+  refreshAvatar(nick);
 }
 
 function refreshLanding() {

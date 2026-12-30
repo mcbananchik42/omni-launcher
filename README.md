@@ -1,4 +1,4 @@
-# Omni Launcher (ветка с оформлением Helios)
+# FreakLauncher (ветка с оформлением Helios)
 
 Лаунчер сборки сервера **FreakBanana** (Minecraft 1.21.1, NeoForge 21.1.268).
 Оформление взято у [Helios Launcher](https://github.com/dscalzi/HeliosLauncher) (MIT),
@@ -32,7 +32,7 @@ npm start
 ## Сборка portable exe
 
 ```powershell
-npm run dist:win -- --config.win.signAndEditExecutable=false   # dist/OmniLauncher-<версия>-portable.exe
+npm run dist:win -- --config.win.signAndEditExecutable=false   # dist/FreakLauncher-<версия>-portable.exe
 ```
 
 ## Где лежат файлы
@@ -83,5 +83,5 @@ app/assets/{fonts,images}     шрифты Avenir/Ringbearer, фоны, печа
 
 ## Лицензия
 
-Код Omni Launcher — MIT. Стили, шрифты, фоны и разметка экранов основаны на
+Код FreakLauncher — MIT. Стили, шрифты, фоны и разметка экранов основаны на
 Helios Launcher © Daniel Scalzi (MIT, см. `LICENSE.txt`).

@@ -1,8 +1,8 @@
-appId: 'com.mcbananchik42.omni-launcher'
-productName: 'Omni Launcher'
-artifactName: 'OmniLauncher-${version}-portable.${ext}'
+appId: 'com.mcbananchik42.freaklauncher'
+productName: 'FreakLauncher'
+artifactName: 'FreakLauncher-${version}-portable.${ext}'
 
-copyright: 'Omni Launcher. UI based on Helios Launcher (c) Daniel Scalzi, MIT.'
+copyright: 'FreakLauncher. UI based on Helios Launcher (c) Daniel Scalzi, MIT.'
 
 asar: true
 compression: normal
@@ -18,7 +18,7 @@ win:
       arch: 'x64'
 
 portable:
-  artifactName: 'OmniLauncher-${version}-portable.${ext}'
+  artifactName: 'FreakLauncher-${version}-portable.${ext}'
 
 directories:
   output: 'dist'

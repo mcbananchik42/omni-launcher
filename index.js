@@ -1,6 +1,6 @@
 "use strict";
 
-// Omni Launcher — форк оформления Helios Launcher (MIT, dscalzi/HeliosLauncher)
+// FreakLauncher — форк оформления Helios Launcher (MIT, dscalzi/HeliosLauncher)
 // с собственным движком синхронизации сборки и запуска NeoForge.
 //
 // Главный процесс: окно в стиле Helios (безрамочное, с frame.ejs), IPC и
@@ -27,9 +27,27 @@ const mc = require("./lib/mc");
 let win = null;
 let gameRunning = false;
 
-app.setName("omni-launcher");
+app.setName("freaklauncher");
 
 const userData = app.getPath("userData");
+// Раньше лаунчер назывался Omni Launcher, и папка данных была
+// %APPDATA%\omni-launcher. При первом запуске переносим оттуда настройки и
+// папку игры, чтобы не скачивать всё заново. Сама папка freaklauncher могла
+// уже создаться при старте Electron (кэши Chromium), поэтому переносим по частям.
+{
+  const legacy = path.join(app.getPath("appData"), "omni-launcher");
+  if (fs.existsSync(legacy)) {
+    for (const name of ["settings.json", "instance"]) {
+      const from = path.join(legacy, name);
+      const to = path.join(userData, name);
+      try {
+        if (fs.existsSync(from) && !fs.existsSync(to)) fs.renameSync(from, to);
+      } catch (e) {
+        console.error("не удалось перенести старые данные:", e && e.message);
+      }
+    }
+  }
+}
 const settingsPath = path.join(userData, "settings.json");
 const instanceRoot = process.env.OMNI_INSTANCE_DIR || path.join(userData, "instance");
 
@@ -308,15 +326,6 @@ function createWindow() {
       contextIsolation: false,
     },
   });
-
-  const bgDir = path.join(__dirname, "app", "assets", "images", "backgrounds");
-  let backgrounds = ["0.jpg"];
-  try {
-    backgrounds = fs.readdirSync(bgDir).filter((f) => /\.(jpe?g|png)$/i.test(f));
-  } catch {}
-  const preferred = process.env.OMNI_BG; // для скриншотов/тестов
-  const bkid = preferred != null ? preferred : Math.floor(Math.random() * backgrounds.length);
-  ejse.data("bkid", bkid);
 
   win.loadURL(pathToFileURL(path.join(__dirname, "app", "app.ejs")).toString());
   win.removeMenu();
