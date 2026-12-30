@@ -26,6 +26,8 @@ const mc = require("./lib/mc");
 
 let win = null;
 let gameRunning = false;
+let gameChild = null; // процесс игры (чтобы можно было остановить из лаунчера)
+let launchAbort = null; // AbortController текущего запуска (для кнопки «Отмена»)
 
 app.setName("freaklauncher");
 
@@ -105,6 +107,25 @@ async function getManifestCached(timeoutMs = 8000) {
   }
 }
 
+/** Сравнивает прошлый применённый манифест с новым — для уведомления об обновлении. */
+function manifestDiff(prev, cur) {
+  if (!prev || !Array.isArray(prev.files) || !cur) return null;
+  if (prev.packVersion === cur.packVersion) return null;
+  const key = (f) => f.sha256 || f.sha1 || String(f.size);
+  const oldMap = new Map(prev.files.map((f) => [f.path, key(f)]));
+  const newMap = new Map((cur.files || []).map((f) => [f.path, key(f)]));
+  let added = 0;
+  let changed = 0;
+  let removed = 0;
+  for (const [p, k] of newMap) {
+    if (!oldMap.has(p)) added++;
+    else if (oldMap.get(p) !== k) changed++;
+  }
+  for (const p of oldMap.keys()) if (!newMap.has(p)) removed++;
+  if (!added && !changed && !removed) return null;
+  return { from: prev.packVersion, to: cur.packVersion, added, changed, removed };
+}
+
 async function localModsInfo(manifest) {
   const paths = manifest && Array.isArray(manifest.files) ? manifest.files.map((f) => f.path) : [];
   return listLocalMods(instanceRoot, paths);
@@ -131,6 +152,8 @@ ipcMain.handle("omni:state", async () => {
   const s = await loadSettings();
   const { manifest, offline } = await getManifestCached();
   const localMods = await localModsInfo(manifest);
+  const lastApplied = await readJson(lastManifestPath, null);
+  const update = offline ? null : manifestDiff(lastApplied, manifest);
   return {
     ...s,
     launcherName: config.launcherName,
@@ -144,6 +167,7 @@ ipcMain.handle("omni:state", async () => {
     minecraft: manifest ? manifest.minecraft : "1.21.1",
     neoForge: manifest ? manifest.neoForge : "21.1.268",
     offline,
+    update,
     localMods,
     devView: process.env.OMNI_DEV_VIEW || "",
     platform: process.platform,
@@ -213,11 +237,33 @@ function overallPercent(p) {
   }
 }
 
+ipcMain.handle("omni:cancel", async () => {
+  if (!launchAbort && !gameChild) return { ok: false };
+  if (launchAbort) launchAbort.abort();
+  if (gameChild) {
+    try {
+      gameChild.__omniCancelled = true;
+      gameChild.kill();
+    } catch {}
+  }
+  return { ok: true };
+});
+
 ipcMain.handle("omni:play", async () => {
   const log = (s) => send("omni:log", String(s));
   const emit = (p) => send("omni:progress", { ...p, ...overallPercent(p) });
 
   if (gameRunning) return { ok: false, error: "Игра уже запущена" };
+  if (launchAbort) return { ok: false, error: "Запуск уже идёт" };
+
+  const ac = new AbortController();
+  const signal = ac.signal;
+  launchAbort = ac;
+  const abortErr = () => {
+    const e = new Error("Отменено");
+    e.code = "ABORTED";
+    return e;
+  };
 
   try {
     const settings = await loadSettings();
@@ -229,6 +275,7 @@ ipcMain.handle("omni:play", async () => {
     send("omni:status", { state: "manifest" });
     emit({ phase: "manifest" });
     const manifest = await fetchManifest(config.manifestUrl);
+    if (signal.aborted) throw abortErr();
     log(`Сборка: ${manifest.packVersion} | Minecraft ${manifest.minecraft} | NeoForge ${manifest.neoForge}`);
     send("omni:manifest", manifest);
 
@@ -239,7 +286,9 @@ ipcMain.handle("omni:play", async () => {
       manifest,
       concurrency: config.downloadConcurrency,
       onProgress: (p) => emit(p),
+      signal,
     });
+    if (signal.aborted) throw abortErr();
     const localCount = (syncRes.localMods || []).length;
     const syncMsg =
       `Моды: скачано ${syncRes.downloaded}, удалено ${syncRes.deleted}` +
@@ -257,22 +306,32 @@ ipcMain.handle("omni:play", async () => {
       minMemory: settings.minMemory,
       log,
       progress: (p) => emit(p),
+      signal,
     });
+    if (signal.aborted) throw abortErr();
 
     send("omni:status", { state: "launch" });
     emit({ phase: "launch" });
-    const child = await mc.spawnGame({ root: instanceRoot, javaExe: prep.javaExe, args: prep.args, log });
+    const child = await mc.spawnGame({ root: instanceRoot, javaExe: prep.javaExe, args: prep.args, log, signal });
+    gameChild = child;
     gameRunning = true;
 
     send("omni:status", { state: "running" });
     emit({ phase: "running" });
 
     child.on("close", (code) => {
+      if (gameChild === child) gameChild = null;
       gameRunning = false;
+      if (child.__omniCancelled) {
+        log("Игра остановлена из лаунчера.");
+        send("omni:status", { state: "cancelled" });
+        return;
+      }
       log(`Игра закрылась (код ${code}).`);
       send("omni:status", { state: "stopped", code });
     });
     child.on("error", (err) => {
+      if (gameChild === child) gameChild = null;
       gameRunning = false;
       log("Ошибка процесса игры: " + err.message);
       send("omni:status", { state: "stopped", code: null });
@@ -280,10 +339,18 @@ ipcMain.handle("omni:play", async () => {
 
     return { ok: true };
   } catch (err) {
+    const cancelled = signal.aborted || (err && err.code === "ABORTED");
+    if (cancelled) {
+      log("Запуск отменён.");
+      send("omni:status", { state: "cancelled" });
+      return { ok: false, cancelled: true, error: "Отменено" };
+    }
     gameRunning = false;
     log("ОШИБКА: " + (err && err.stack ? err.stack : String(err)));
     send("omni:status", { state: "error", message: (err && err.message) || String(err) });
     return { ok: false, error: (err && err.message) || String(err) };
+  } finally {
+    if (launchAbort === ac) launchAbort = null;
   }
 });
 

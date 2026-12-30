@@ -32,6 +32,8 @@ const ui = {
   progressLabel: $("launch_progress_label"),
   progressBar: $("launch_progress"),
   progressText: $("launch_details_text"),
+  cancelBtn: $("omniCancelBtn"),
+  closeBtn: $("omniCloseBtn"),
   settings: $("settingsContainer"),
   settingsDone: $("settingsNavDone"),
   memSlider: $("omniMemSlider"),
@@ -265,7 +267,10 @@ function refreshLanding() {
 function setLaunching(on) {
   if (on) {
     ui.launchContent.style.display = "none";
-    ui.launchDetails.style.display = "block";
+    ui.launchDetails.style.display = "inline-flex";
+    ui.cancelBtn.disabled = false;
+    ui.cancelBtn.textContent = "ОТМЕНА";
+    ui.cancelBtn.style.display = "";
   } else {
     ui.launchContent.style.display = "inline-flex";
     ui.launchDetails.style.display = "none";
@@ -432,11 +437,33 @@ async function play() {
     busy = false;
     running = false;
     setLaunching(false);
-    addLog("Не удалось запустить: " + ((res && res.error) || "неизвестная ошибка"));
+    if (!(res && res.cancelled)) addLog("Не удалось запустить: " + ((res && res.error) || "неизвестная ошибка"));
   }
 }
 
 ui.launchBtn.addEventListener("click", play);
+
+// Отмена запуска (а если игра уже запущена — остановить её)
+ui.cancelBtn.addEventListener("click", async () => {
+  if (ui.cancelBtn.disabled) return;
+  ui.cancelBtn.disabled = true;
+  ui.cancelBtn.textContent = running ? "ОСТАНОВКА..." : "ОТМЕНА...";
+  if (running) ui.progressText.textContent = "Останавливаю игру...";
+  else ui.progressText.textContent = "Отменяю...";
+  try {
+    await ipcRenderer.invoke("omni:cancel");
+  } catch {}
+});
+
+// Кнопка «Закрыть» в лаунчере: если идёт загрузка — сначала отменяем её
+ui.closeBtn.addEventListener("click", async () => {
+  if (busy && !running) {
+    try {
+      await ipcRenderer.invoke("omni:cancel");
+    } catch {}
+  }
+  ipcRenderer.send("omni:window", "close");
+});
 
 // ---------- События из главного процесса ----------
 
@@ -458,6 +485,12 @@ ipcRenderer.on("omni:status", (_e, s) => {
     running = true;
     setLaunching(true);
     setProgress(100, "Игра запущена");
+    ui.cancelBtn.disabled = false;
+    ui.cancelBtn.textContent = "ОСТАНОВИТЬ";
+  } else if (s.state === "cancelled") {
+    busy = false;
+    running = false;
+    setLaunching(false);
   } else if (s.state === "stopped") {
     busy = false;
     running = false;
@@ -551,5 +584,22 @@ ipcRenderer.on("omni:autostart", () => {
   } else {
     showView("landing");
     openLogin("landing");
+  }
+
+  // Уведомление о том, что сборка обновилась (в обычном режиме, не в dev-просмотрах)
+  if (!dev && state.update) {
+    const u = state.update;
+    const parts = [];
+    if (u.added) parts.push(`новых файлов: ${u.added}`);
+    if (u.changed) parts.push(`обновлено: ${u.changed}`);
+    if (u.removed) parts.push(`удалено: ${u.removed}`);
+    showOverlay({
+      title: "Сборка обновилась",
+      desc:
+        `Доступно обновление сборки: ${u.from} → ${u.to}.\n` +
+        (parts.length ? `Изменения: ${parts.join(", ")}.\n` : "") +
+        `\nОно установится автоматически при нажатии «ИГРАТЬ».`,
+      okText: "ПОНЯТНО",
+    });
   }
 })();

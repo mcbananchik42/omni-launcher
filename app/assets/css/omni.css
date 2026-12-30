@@ -230,6 +230,62 @@
 }
 
 /* В окне логина скрываем лишний отступ у единственного поля */
+/* Кнопка «Закрыть» в нижней центральной части лендинга */
+#landingContainer > #lower > #center {
+    align-items: center;
+}
+#omniCloseBtn {
+    background: none;
+    border: none;
+    outline: none;
+    cursor: pointer;
+    color: rgba(255, 255, 255, 0.55);
+    font-family: 'Avenir Book';
+    font-size: 9px;
+    font-weight: 900;
+    letter-spacing: 2px;
+    text-shadow: 0 0 10px rgba(0, 0, 0, 0.8);
+    transition: 0.25s ease;
+    padding: 4px 8px;
+}
+#omniCloseBtn:hover,
+#omniCloseBtn:focus {
+    color: #fff;
+    text-shadow: 0 0 20px #fff, 0 0 20px #fff;
+}
+
+/* Кнопка «Отмена» во время запуска игры */
+#launch_details {
+    align-items: center;
+}
+#omniCancelBtn {
+    margin-left: 12px;
+    padding: 6px 10px;
+    background: rgba(0, 0, 0, 0.35);
+    border: 1px solid rgba(255, 255, 255, 0.45);
+    border-radius: 2px;
+    color: #fff;
+    font-family: 'Avenir Book';
+    font-size: 9px;
+    font-weight: 900;
+    letter-spacing: 1.5px;
+    cursor: pointer;
+    outline: none;
+    transition: 0.25s ease;
+    white-space: nowrap;
+}
+#omniCancelBtn:hover,
+#omniCancelBtn:focus {
+    background: rgba(255, 255, 255, 0.18);
+    border-color: #fff;
+    text-shadow: 0 0 12px #fff;
+}
+#omniCancelBtn:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+/* В нижней части лендинга #center теперь кнопка «Закрыть» */
 #loginForm .loginFieldContainer {
     margin-bottom: 8px;
 }
