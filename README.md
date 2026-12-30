@@ -32,7 +32,7 @@ npm start
 ## Сборка portable exe
 
 ```powershell
-npm run dist:win     # результат в dist/OmniLauncher-0.2.0-portable.exe
+npm run dist:win -- --config.win.signAndEditExecutable=false   # dist/OmniLauncher-<версия>-portable.exe
 ```
 
 ## Где лежат файлы
